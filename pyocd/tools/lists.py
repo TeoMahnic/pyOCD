@@ -22,7 +22,7 @@ from .. import __version__
 from ..core.session import Session
 from ..core.helpers import ConnectHelper
 from ..core import options
-from ..target import TARGET
+from ..target import (TARGET, normalise_target_type_name)
 from ..target.builtin import BUILTIN_TARGETS
 from ..board.board_ids import BOARD_ID_TO_INFO
 from ..target.pack import pack_target
@@ -107,7 +107,8 @@ class ListGenerator(object):
             }
 
         # Lowercase target names for comparison
-        managed_targets = [dev.part_number.lower() for dev in pack_target.ManagedPacks.get_installed_targets()]
+        pack_targets = [normalise_target_type_name(dev.part_number)
+                        for dev in pack_target.PackTargets.get_installed_targets()]
         builtin_target_names = [target_name.lower() for target_name in BUILTIN_TARGETS]
         target_names = [target_name.lower() for target_name in TARGET]
 
@@ -115,15 +116,14 @@ class ListGenerator(object):
             # Filter by name.
             if name_filter and name_filter not in info.name.lower():
                 continue
+            target = normalise_target_type_name(info.target) if info.target else None
             d = {
                 'id' : board_id,
                 'name' : info.name,
                 'target': info.target,
                 'binary' : info.binary,
-                'is_target_builtin': (info.target.lower() in builtin_target_names) \
-                    if info.target else False,
-                'is_target_supported': (info.target.lower() in target_names \
-                    or info.target in managed_targets) if info.target else False,
+                'is_target_builtin': target in builtin_target_names,
+                'is_target_supported': target in target_names or target in pack_targets,
                 }
             boards.append(d)
 
@@ -190,17 +190,18 @@ class ListGenerator(object):
             targets.append(d)
 
         if not source_filter or source_filter == 'pack':
-            # Add targets from cmsis-pack-manager cache.
-            for dev in pack_target.ManagedPacks.get_installed_targets():
+            # Add targets from installed CMSIS-Packs.
+            for dev in pack_target.PackTargets.get_installed_targets():
                 try:
+                    name = normalise_target_type_name(dev.part_number)
                     # Filter by name.
-                    if name_filter and name_filter not in dev.part_number.lower():
+                    if name_filter and name_filter not in name and name_filter not in dev.part_number.lower():
                         continue
                     # Filter by vendor.
                     if vendor_filter and vendor_filter not in dev.vendor.lower():
                         continue
                     targets.append({
-                        'name' : dev.part_number.lower(),
+                        'name' : name,
                         'part_families' : dev.families,
                         'part_number' : dev.part_number,
                         'vendor' : dev.vendor,

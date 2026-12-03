@@ -47,10 +47,11 @@ class Board(GraphNode):
         type support. There are several possible sources for the target type name, with differing levels of
         priority.
 
-        1. `target` parameter
-        2. `target_override` session option
-        3. `board_info.target` parameter
-        4. Last resort `cortex_m` target type. If this type is used, a warning is printed (unless the
+        1. `cbuild-run` target
+        2. `target` parameter
+        3. `target_override` session option
+        4. `board_info.target` parameter
+        5. Last resort `cortex_m` target type. If this type is used, a warning is printed (unless the
             `warning.cortex_m_default` option is disabled).
 
         @param self
@@ -68,10 +69,10 @@ class Board(GraphNode):
 
         # Use the session option if no target type was given to us.
         if target is None:
-            if session.options.is_set('target_override'):
-                target = session.options.get('target_override')
-            elif cbuild_run and cbuild_run.target:
+            if cbuild_run and cbuild_run.target:
                 target = cbuild_run.target
+            elif session.options.is_set('target_override'):
+                target = session.options.get('target_override')
             elif board_info:
                 target = board_info.target
 
@@ -104,7 +105,7 @@ class Board(GraphNode):
         self._delegate = None
         self._inited = False
 
-        # Create target from cbuild-run information.
+        # Register a matching cbuild-run device, replacing any existing target with that name.
         if cbuild_run and cbuild_run.target:
             cbuild_run.populate_target(target)
 
@@ -115,6 +116,8 @@ class Board(GraphNode):
         # Create target from the cmsis-pack-manager cache.
         if self._target_type not in TARGET:
             pack_target.ManagedPacks.populate_target(target)
+        if self._target_type not in TARGET:
+            pack_target.PackTargets.populate_target_from_index(target)
 
         # Create Target instance.
         try:

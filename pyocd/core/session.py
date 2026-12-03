@@ -215,17 +215,14 @@ class Session(Notifier):
 
         # Load options from the cbuild-run file.
         if self.options.is_set('cbuild_run'):
-            if self.options.is_set('target_override'):
-                LOG.warning("Ignoring cbuild-run file because target_override option is set")
-            else:
-                self._cbuild_run = CbuildRun(self.options.get('cbuild_run'))
-                cbuild_run_config = self._get_cbuild_run_config(command)
-                self._options.add_back(cbuild_run_config)
-                if self.cbuild_run is not None and self.cbuild_run.trace.enabled:
-                    try:
-                        self._ctrace_run = CTraceRun(self)
-                    except (exceptions.Error, OSError) as err:
-                        LOG.error("Failed to initialize ctrace-run support: %s", err)
+            self._cbuild_run = CbuildRun(self.options.get('cbuild_run'))
+            cbuild_run_config = self._get_cbuild_run_config(command)
+            self._options.add_back(cbuild_run_config)
+            if self.cbuild_run is not None and self.cbuild_run.trace.enabled:
+                try:
+                    self._ctrace_run = CTraceRun(self)
+                except (exceptions.Error, OSError) as err:
+                    LOG.error("Failed to initialize ctrace-run support: %s", err)
 
         # Load options from the config file.
         config = self._get_config()

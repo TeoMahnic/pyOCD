@@ -17,12 +17,14 @@
 
 from __future__ import annotations
 
+from json import JSONDecodeError
 import logging
 import os
 from typing import (cast, Callable, Dict, IO, Iterable, List, Optional, Set, Type, Union, TYPE_CHECKING)
 
 
 from .cmsis_pack import (CmsisPack, CmsisPackDevice, MalformedCmsisPackError)
+from .target_index import (TargetIndex, TargetIndexError)
 from ..family import FAMILIES
 from .. import (normalise_target_type_name, TARGET)
 from ...core import exceptions
@@ -98,8 +100,14 @@ class ManagedPacksImpl:
         """@brief Return a list of CmsisPackDevice objects for installed pack targets."""
         if cache is None:
             cache = cmsis_pack_manager.Cache(True, True)
+        try:
+            packs = ManagedPacks.get_installed_packs(cache=cache)
+        except (JSONDecodeError, UnicodeDecodeError) as err:
+            LOG.warning("Cannot read managed CMSIS-Pack index '%s': %s", cache.index_path, err)
+            return []
+
         results = []
-        for pack in ManagedPacks.get_installed_packs(cache=cache):
+        for pack in packs:
             try:
                 pack_path = os.path.join(cache.data_path, pack.get_pack_name())
                 pack = CmsisPack(pack_path)
@@ -544,6 +552,66 @@ class PackTargets:
         return CoreSightTarget
 
     @staticmethod
+    def get_installed_targets() -> Iterable[CmsisPackDevice]:
+        """@brief Enumerate unregistered pack targets, preferring indexed support."""
+        seen = set(TARGET)
+        for device in PackTargets._get_indexed_targets():
+            seen.add(normalise_target_type_name(device.part_number))
+            yield device
+        for device in ManagedPacks.get_installed_targets():
+            target = normalise_target_type_name(device.part_number)
+            if target not in seen:
+                seen.add(target)
+                yield device
+
+    @staticmethod
+    def _get_indexed_targets() -> Iterable[CmsisPackDevice]:
+        """@brief Enumerate unregistered indexed targets without modifying TARGET.
+
+        Unusable entries are skipped. Providers are reused only within this enumeration.
+        """
+        try:
+            index = TargetIndex()
+        except (TargetIndexError, ValueError, OSError) as err:
+            LOG.debug("Cannot read CMSIS-Pack target index: %s", err)
+            return
+
+        seen = set(TARGET)
+        for entry in index.devices:
+            target = normalise_target_type_name(entry.name)
+            if target in seen:
+                continue
+            seen.add(target)
+            try:
+                device = index.load_device(entry.name)
+            except TargetIndexError as err:
+                LOG.debug("Target support unavailable for %s: %s", target, err)
+                continue
+            yield device
+
+    @staticmethod
+    def populate_target_from_index(target_name: str) -> None:
+        """@brief Register the requested indexed target for the lifetime of this process.
+
+        Existing registrations take precedence, as with explicit pack support.
+        Expected resolution errors are logged and leave the target unregistered.
+        """
+        target = normalise_target_type_name(target_name)
+        if target in TARGET:
+            return
+
+        try:
+            index = TargetIndex()
+        except (TargetIndexError, ValueError, OSError) as err:
+            LOG.warning("Cannot resolve target %r: %s", target_name, err)
+            return
+
+        try:
+            PackTargets.populate_device(index.load_device(target_name))
+        except (TargetIndexError, MalformedCmsisPackError, OSError) as err:
+            LOG.warning("Cannot resolve target %r using target index '%s': %s", target_name, index.path, err)
+
+    @staticmethod
     def _generate_pack_target_class(dev: CmsisPackDevice) -> Optional[type]:
         """@brief Generates a new target class from a CmsisPackDevice.
 
@@ -632,17 +700,27 @@ class PackTargets:
 
 def is_pack_target_available(target_name: str, session: Session) -> bool:
     """@brief Test whether a given target type is available."""
-    # Create targets from provided CMSIS pack.
+    target = normalise_target_type_name(target_name)
+    if target in TARGET:
+        return True
+    if (session.cbuild_run and session.cbuild_run.target
+            and normalise_target_type_name(session.cbuild_run.target) == target):
+        return True
+
+    # Check explicit packs before falling back to the installed target index.
     if session.options['pack'] is not None:
         target_types = []
         def collect_target_type(dev: CmsisPackDevice) -> None:
-            part = normalise_target_type_name(dev.part_number)
-            target_types.append(part)
+            target_types.append(normalise_target_type_name(dev.part_number))
         PackTargets.process_targets_from_pack(session.options['pack'], collect_target_type)
-        return target_name.lower() in target_types
+        if target in target_types:
+            return True
 
-    # Check whether a managed pack contains the target.
-    return any(
-                (target_name.lower() == dev.part_number.lower())
-                for dev in ManagedPacks.get_installed_targets()
-                )
+    try:
+        TargetIndex().load_device(target)
+        return True
+    except (TargetIndexError, ValueError, OSError):
+        pass
+
+    return any(normalise_target_type_name(dev.part_number) == target
+               for dev in ManagedPacks.get_installed_targets())
